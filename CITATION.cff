@@ -1,0 +1,33 @@
+cff-version: 1.2.0
+message: "If you use CDIKTNet in your research, please cite the paper below."
+title: "CDIKTNet"
+type: software
+repository-code: "https://github.com/ISChenawei/CDIKTNet"
+authors:
+  - family-names: Chen
+    given-names: Zhongwei
+  - family-names: Yang
+    given-names: Zhao-Xu
+  - family-names: Rong
+    given-names: Hai-Jun
+  - family-names: Lang
+    given-names: Jiawei
+  - family-names: Li
+    given-names: Guoqi
+preferred-citation:
+  type: article
+  title: "From Limited Labels to Open Domains: An Efficient Learning Method for Drone-view Geo-Localization"
+  authors:
+    - family-names: Chen
+      given-names: Zhongwei
+    - family-names: Yang
+      given-names: Zhao-Xu
+    - family-names: Rong
+      given-names: Hai-Jun
+    - family-names: Lang
+      given-names: Jiawei
+    - family-names: Li
+      given-names: Guoqi
+  journal: "IEEE Transactions on Multimedia"
+  year: 2026
+  doi: "10.1109/TMM.2026.3716759"
