@@ -12,12 +12,10 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from .data import PseudoIdentitySampler, ViewImages, adaptation_images, retrieval_data, transforms
+from .data import PseudoIdentitySampler, ViewImages, retrieval_data, transforms
 from .model import load_adaptation_model
+from .pools import adaptation_images, native_train_root, require_prepared_train_pool
 from stage1.evaluate.university import evaluate
-
-
-SATELLITE_REPEATS = {"university1652": 49, "sues200": 49, "denseuav": 2}
 
 
 def resolve_device(config):
@@ -76,11 +74,10 @@ def fit(model, images, eval_loaders, clean, augmented, config):
     from .trainer import ClusterMemory, DualHorizonMemory, train_epoch
 
     faiss.omp_set_num_threads(torch.get_num_threads())
-    repeats = {"drone": 1, "satellite": config.satellite_repeats or SATELLITE_REPEATS[config.dataset]}
     extract_loaders = {view: loader(ViewImages(paths, clean), config, config.eval_batch_size)
                        for view, paths in images.items()}
     for view, paths in images.items():
-        print(f"{view}: {len(paths)} source images, {len(paths) * repeats[view]} adaptation observations")
+        print(f"{view}: {len(paths)} preprocessed training images")
 
     optimizer = torch.optim.SGD(model.parameters(), lr=config.lr, momentum=0.9, weight_decay=config.weight_decay)
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=config.step_size, gamma=0.1)
@@ -89,8 +86,7 @@ def fit(model, images, eval_loaders, clean, augmented, config):
         features, labels, banks = {}, {}, {}
         momentum = config.momentum if epoch == 0 else 0.1
         for view, extract_loader in extract_loaders.items():
-            descriptors = encode_unlabeled(model, extract_loader, config)
-            features[view] = descriptors if repeats[view] == 1 else descriptors.repeat_interleave(repeats[view], dim=0)
+            features[view] = encode_unlabeled(model, extract_loader, config)
             eps = config.eps_drone if view == "drone" else config.eps_satellite
             print(f"Refreshing {view} pseudo-labels for epoch {epoch + 1}")
             labels[view] = cluster(features[view], config.k1, config.k2, eps, config.min_samples)
@@ -119,8 +115,7 @@ def fit(model, images, eval_loaders, clean, augmented, config):
         instances = {view: F.normalize(descriptors, dim=1).to(config.device) for view, descriptors in features.items()}
         train_loaders = {}
         for view, paths in images.items():
-            dataset = ViewImages(paths, augmented, labels=labels[view], repeats=repeats[view],
-                                 second_crop=(view == "satellite"))
+            dataset = ViewImages(paths, augmented, labels=labels[view], second_crop=(view == "satellite"))
             sampler = PseudoIdentitySampler(labels[view], config.num_instances)
             train_loaders[view] = loader(dataset, config, config.batch_size, sampler=sampler)
 
@@ -139,6 +134,13 @@ def fit(model, images, eval_loaders, clean, augmented, config):
 
 
 def run(config):
+    if not config.eval_only:
+        train_root = config.train_root or native_train_root(config.data_root, config.dataset, config.altitude)
+        require_prepared_train_pool(
+            train_root, config.dataset, config.altitude, config.satellite_repeats, config.labeled_pairs
+        )
+        train_data = adaptation_images(config.data_root, train_root, config.labeled_pairs)
+
     config.device = resolve_device(config)
     config.use_amp = False
     if config.amp and config.device.type == "cuda" and len(config.gpu_ids or []) <= 1:
@@ -151,18 +153,13 @@ def run(config):
     torch.manual_seed(config.seed)
 
     if config.dataset == "sues200":
-        train_root = config.train_root or config.data_root / "Training" / str(config.altitude)
         test_root = config.test_root or config.data_root / "Testing" / str(config.altitude)
     else:
-        train_root = config.train_root or config.data_root / "train"
         test_root = config.test_root or config.data_root / "test"
-    clean, augmented = transforms(config.image_size)
     eval_loaders = None
     if config.eval_only or config.eval_every:
         test_data = retrieval_data(test_root, config.direction, config.image_size)
         eval_loaders = tuple(loader(view, config, config.eval_batch_size) for view in test_data)
-    train_data = None if config.eval_only else adaptation_images(config.data_root, train_root, config.labeled_pairs)
-
     model = load_adaptation_model(config.checkpoint if config.eval_only else config.init_checkpoint, config.backbone)
     model = model.to(config.device)
     if len(config.gpu_ids or []) > 1:
@@ -175,4 +172,5 @@ def run(config):
         config.output_dir.mkdir(parents=True, exist_ok=False)
     except FileExistsError as error:
         raise ValueError(f"Output directory already exists: {config.output_dir}. Choose a new --output-dir.") from error
+    clean, augmented = transforms(config.image_size)
     fit(model, train_data, eval_loaders, clean, augmented, config)

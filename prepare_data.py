@@ -1,9 +1,18 @@
 """Prepare benchmark folders without changing the original images."""
 
 import argparse
+import json
 import shutil
 import tempfile
 from pathlib import Path
+
+from stage2.pools import (
+    LAYOUT_VERSION,
+    PREPARED_LAYOUT,
+    SATELLITE_COPIES,
+    adaptation_images,
+    native_train_root,
+)
 
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
@@ -20,7 +29,7 @@ def image_files(directory):
     )
 
 
-def write_copy_plan(plan, output):
+def write_copy_plan(plan, output, *, prepared_layout=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".cdiktnet-", dir=output.parent) as temp:
         staged = Path(temp) / "dataset"
@@ -28,6 +37,8 @@ def write_copy_plan(plan, output):
             target = staged / relative_path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+        if prepared_layout is not None:
+            (staged / PREPARED_LAYOUT).write_text(json.dumps(prepared_layout) + "\n", encoding="utf-8")
         if output.exists() or output.is_symlink():
             raise ValueError(f"Output already exists: {output}")
         staged.rename(output)
@@ -111,12 +122,85 @@ def plan_denseuav_altitude(source, altitude):
     return plan
 
 
+def plan_stage2(source, output, args):
+    train_root = args.train_root or native_train_root(source, args.dataset, args.altitude)
+    if (train_root / PREPARED_LAYOUT).exists():
+        raise ValueError(f"Stage 2 images are already prepared in {train_root}")
+    satellite_root = args.satellite_root
+    if satellite_root is None:
+        standard = train_root / "satellite"
+        original_name = "satellite_ini" if args.dataset == "denseuav" else "satellite_origin"
+        original = train_root / original_name
+        # A Stage 1 manifest records paths in the standard satellite view.
+        satellite_root = original if original.is_dir() and (args.labeled_pairs is None or not standard.is_dir()) else standard
+    for view_root in (train_root.resolve(), satellite_root.resolve()):
+        if output == view_root or view_root in output.parents:
+            raise ValueError(f"Output must be outside the input directory: {view_root}")
+    images = adaptation_images(source, train_root, args.labeled_pairs, satellite_root=satellite_root)
+    plan = [(path, Path("drone") / path.relative_to(train_root / "drone")) for path in images["drone"]]
+    satellites_by_scene = {}
+    for path in images["satellite"]:
+        relative = path.relative_to(satellite_root)
+        if len(relative.parts) < 2:
+            raise ValueError(f"Expected a scene directory below {satellite_root}: {path.name}")
+        satellites_by_scene.setdefault(relative.parts[0], []).append(path)
+
+    copies = SATELLITE_COPIES[args.dataset]
+    for scene, paths in satellites_by_scene.items():
+        destination = Path("satellite") / scene
+        if args.dataset == "denseuav":
+            for index, path in enumerate(paths):
+                for number in range(index * copies + 1, (index + 1) * copies + 1):
+                    plan.append((path, destination / f"{number:04d}{path.suffix}"))
+        else:
+            path = paths[0]
+            suffix = ".jpg" if path.suffix.lower() in {".jpg", ".jpeg"} else path.suffix
+            for index in range(copies):
+                name = f"image-{index + 1:02d}" if args.dataset == "university1652" else f"{index:02d}"
+                plan.append((path, destination / (name + suffix)))
+    layout = {"version": LAYOUT_VERSION, "dataset": args.dataset,
+              "altitude": args.altitude if args.dataset == "sues200" else None}
+    return plan, layout
+
+
 def setup_paths(parser):
     parser.add_argument("--source", required=True, type=Path, help="Path to the extracted dataset.")
     parser.add_argument("--output", required=True, type=Path, help="Path to a new dataset directory.")
 
 
-def main():
+def add_stage2_arguments(parser, dataset=None):
+    setup_paths(parser)
+    if dataset is None:
+        parser.add_argument("--dataset", required=True, choices=tuple(SATELLITE_COPIES))
+    else:
+        parser.set_defaults(dataset=dataset)
+    if dataset in (None, "sues200"):
+        parser.add_argument("--altitude", type=int, choices=tuple(map(int, SUES_ALTITUDES)), default=150,
+                            help="SUES-200 altitude in meters.")
+    else:
+        parser.set_defaults(altitude=150)
+    parser.add_argument("--labeled-pairs", type=Path, help="Stage 1 manifest to exclude before making copies.")
+    parser.add_argument("--train-root", type=Path, help="Override the source train folder containing drone/.")
+    parser.add_argument("--satellite-root", type=Path, help="Override the original satellite view directory.")
+
+
+def stage2_preprocess_main(dataset, argv=None):
+    parser = argparse.ArgumentParser(description=f"Prepare the {dataset} Stage 2 training pool.")
+    parser.set_defaults(command="stage2")
+    add_stage2_arguments(parser, dataset)
+    run_copy_command(parser, argv)
+
+
+def denseuav_test_main(argv=None):
+    parser = argparse.ArgumentParser(description="Prepare DenseUAV drone-to-satellite test sets by altitude.")
+    parser.set_defaults(command="denseuav-test")
+    setup_paths(parser)
+    parser.add_argument("--altitude", choices=DENSE_ALTITUDES, type=str.upper,
+                        help="Prepare only this altitude (default: H80, H90 and H100).")
+    run_copy_command(parser, argv)
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -126,10 +210,17 @@ def main():
     sues.add_argument("--satellite-dir", type=Path, help="Raw satellite folder name under --source or absolute path.")
     sues.add_argument("--altitude", nargs="+", choices=SUES_ALTITUDES, default=SUES_ALTITUDES)
 
+    stage2 = commands.add_parser("stage2", help="Build an unpaired Stage 2 training pool with satellite copies.")
+    add_stage2_arguments(stage2)
+
     dense = commands.add_parser("denseuav-altitude", help="Build a DenseUAV D2S test set for one altitude.")
     setup_paths(dense)
     dense.add_argument("--altitude", required=True, choices=DENSE_ALTITUDES, type=str.upper)
-    args = parser.parse_args()
+    run_copy_command(parser, argv)
+
+
+def run_copy_command(parser, argv):
+    args = parser.parse_args(argv)
 
     try:
         source = args.source.resolve()
@@ -142,11 +233,19 @@ def main():
             raise ValueError(f"Output must be outside the dataset source: {source}")
         if output.exists():
             raise ValueError(f"Output already exists: {output}")
+        prepared_layout = None
         if args.command == "sues200":
             plan = plan_sues200(source, output, args.drone_dir, args.satellite_dir, args.altitude)
+        elif args.command == "stage2":
+            plan, prepared_layout = plan_stage2(source, output, args)
+        elif args.command == "denseuav-test":
+            altitudes = (args.altitude,) if args.altitude else DENSE_ALTITUDES
+            plan = [(image, Path(altitude) / relative)
+                    for altitude in altitudes
+                    for image, relative in plan_denseuav_altitude(source, altitude)]
         else:
             plan = plan_denseuav_altitude(source, args.altitude)
-        write_copy_plan(plan, output)
+        write_copy_plan(plan, output, prepared_layout=prepared_layout)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

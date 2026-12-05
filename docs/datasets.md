@@ -58,21 +58,62 @@ DenseUAV/
     gallery_satellite/<scene_id>/
 ```
 
-Use the original gallery for all-altitude evaluation. For a single height, create a separate test tree. The script recognizes the benchmark's height names such as `H80.JPG`, `H80.tif` and `H80_old.tif` and preserves the scene directories.
+Use the native test tree for all-height retrieval. To evaluate by height, run the test preprocessing script. It groups images named like `H80.JPG` or `H80_old.tif` and keeps the scene directories.
 
 ```bash
-python prepare_data.py denseuav-altitude --source data/DenseUAV --output data/DenseUAV-H80 --altitude H80
-python train_stage2.py --dataset denseuav --data-root data/DenseUAV-H80 --eval-only --checkpoint runs/denseuav-stage2/weights_end.pth
+python data_process/process_DenseUAV_test.py \
+  --source data/DenseUAV \
+  --output data/stage2/denseuav-test
 ```
 
-The choices are `H80`, `H90` and `H100`. To train using the original views and evaluate on this alternate test tree in the same run, pass `--train-root data/DenseUAV/train` together with `--data-root data/DenseUAV-H80`.
+The output contains `H80/test/`, `H90/test/`, and `H100/test/`. Use `--altitude H80` to prepare just H80. Both the query and gallery folders are under each `test/` directory.
+
+```bash
+python train_stage2.py --dataset denseuav \
+  --data-root data/DenseUAV \
+  --test-root data/stage2/denseuav-test/H80/test \
+  --eval-only --checkpoint runs/denseuav-stage2/weights_end.pth
+```
 
 ## Stage 2 training pools
 
-Stage 2 reads separate drone and satellite image pools. The loaders pass image paths and sample indices to the clustering pipeline and derive pseudo-labels from visual features. Evaluation uses numeric scene IDs from the query and gallery folders.
+Run the dataset-specific script before training.
 
-- For **same-domain few-shot** training, set the Stage 1 fraction with `--label-ratio`. The default `0.02` samples 2% of the available drone–satellite observations using `--subset-seed 23`. Pass the emitted `labeled_pairs.csv` to Stage 2 as `--labeled-pairs` with the same dataset root and, for SUES-200, the same altitude. Each row contains a supervised satellite and drone image path relative to the dataset root. Stage 2 removes the listed drone observations. A satellite reference can remain in the pool when another unlabeled drone observation of its location remains.
-- For **cross-domain** training, pass the target dataset root and initialize from the source-domain checkpoint. The target training split supplies the image pools without a source-domain CSV.
-- To use a separately curated unpaired target pool, set `--train-root` to a directory containing `drone/` and `satellite/`. Their images can be flat or nested. Keep the benchmark evaluation tree under `--data-root`.
+| Dataset | Script | Original satellite view | Prepared satellite images |
+| --- | --- | --- | --- |
+| University-1652 | [`process_U1652.py`](../data_process/process_U1652.py) | `train/satellite_origin/` or `train/satellite/` | 49 copies of the first image per scene, `image-01.jpg` through `image-49.jpg` for JPEG inputs |
+| SUES-200 | [`process_SUES-200.py`](../data_process/process_SUES-200.py) | `Training/<height>/satellite_origin/` or `Training/<height>/satellite/` | 49 copies of the first image per scene, `00.jpg` through `48.jpg` for JPEG inputs |
+| DenseUAV | [`process_DenseUAV.py`](../data_process/process_DenseUAV.py) | `train/satellite_ini/` or `train/satellite/` | Two copies of each image, numbered from `0001` within a scene and keeping the original extension |
 
-Stage 2 repeats satellite samples virtually. The defaults are 49 copies per satellite image for University-1652 and SUES-200 and two for DenseUAV. If the satellite data already contains duplicate files created by the legacy scripts, use `--satellite-repeats 1`.
+The first image is chosen in sorted path order. Each script creates a new `drone/` and `satellite/` pool without altering the benchmark data.
+
+### Same-domain preparation
+
+Run Stage 1 first. Supply its `labeled_pairs.csv` to the preprocessing script with the source dataset root and the matching height for SUES-200. The script excludes the listed drone images before creating the training pool. A satellite reference can remain if its scene has other unlabeled drone images.
+
+```bash
+python data_process/process_U1652.py \
+  --source data/University-1652 \
+  --output data/stage2/u1652 \
+  --labeled-pairs runs/u1652-stage1/labeled_pairs.csv
+```
+
+### Target-domain preparation
+
+Use the target training split and omit the manifest. The commands below prepare SUES-200 at 150 m and DenseUAV, respectively.
+
+```bash
+python data_process/process_SUES-200.py \
+  --source data/SUES-200 \
+  --output data/stage2/sues150 --altitude 150
+
+python data_process/process_DenseUAV.py \
+  --source data/DenseUAV \
+  --output data/stage2/denseuav
+```
+
+### Use the prepared data
+
+- Set `--train-root` in `train_stage2.py` to the preprocessing output. Keep `--data-root` pointed at the benchmark dataset. Stage 2 recognizes the prepared layout and uses the satellite images as written.
+- To prepare data stored in an older layout, pass `--train-root` to the preprocessing script to select the source directory containing `drone/`. For example, an older SUES-200 tree may use `data/SUES-200/train/150`. Use `--satellite-root` to select a separate original satellite directory. When supplying a Stage 1 manifest, choose the satellite source used by Stage 1.
+- To train from a previously expanded legacy directory containing `drone/` and `satellite/`, pass that directory as `--train-root` and set `--satellite-repeats 1`.

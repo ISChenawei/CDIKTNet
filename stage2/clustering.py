@@ -88,7 +88,7 @@ def cluster(features, k1, k2, eps, min_samples):
     cluster_count = int(labels.max()) + 1
     if cluster_count == 0:
         raise ValueError("DBSCAN formed no clusters. Check the input images or adjust --eps-drone, "
-                         "--eps-satellite, --min-samples or --satellite-repeats.")
+                         "--eps-satellite or --min-samples.")
     print(f"Found {cluster_count} cluster(s) and {int((labels < 0).sum())} outlier(s)", flush=True)
     return labels
 

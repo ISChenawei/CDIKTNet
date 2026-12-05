@@ -9,14 +9,14 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", choices=("university1652", "sues200", "denseuav"), required=True)
     parser.add_argument("--data-root", type=Path, required=True, help="Root of the selected dataset")
-    parser.add_argument("--train-root", type=Path, help="Override the training folder containing drone/ and satellite/")
+    parser.add_argument("--train-root", type=Path, help="Prepared Stage 2 training pool containing drone/ and satellite/")
     parser.add_argument("--test-root", type=Path, help="Override the folder containing the query and gallery views")
     parser.add_argument("--altitude", type=int, choices=(150, 200, 250, 300), default=150, help="SUES-200 altitude in meters")
     parser.add_argument("--direction", choices=("drone-to-satellite", "satellite-to-drone", "d2s", "s2d"),
                         default="drone-to-satellite")
     parser.add_argument("--init-checkpoint", "--stage1-checkpoint", dest="init_checkpoint", type=Path,
                         help="Stage 1 or a previous Stage 2 checkpoint for adaptation")
-    parser.add_argument("--labeled-pairs", type=Path, help="Stage 1 CSV split for same-domain adaptation")
+    parser.add_argument("--labeled-pairs", type=Path, help="Stage 1 CSV split for an already expanded legacy training pool")
     parser.add_argument("--eval-only", "--only-test", dest="eval_only", action="store_true",
                         help="Evaluate checkpoint retrieval performance")
     parser.add_argument("--checkpoint", type=Path, help="Stage 1 or Stage 2 weights for --eval-only")
@@ -45,7 +45,7 @@ def parse_args(argv=None):
     parser.add_argument("--eps-satellite", type=float, default=0.30)
     parser.add_argument("--min-samples", type=int, default=4, help="DBSCAN minimum neighborhood size")
     parser.add_argument("--num-instances", type=int, default=4, help="Training instances per pseudo-identity")
-    parser.add_argument("--satellite-repeats", type=int, help="Virtual instances per satellite image (default: 49, 49, 2 by dataset)")
+    parser.add_argument("--satellite-repeats", type=int, help="Set to 1 to acknowledge satellite copies in an already expanded legacy pool")
     parser.add_argument("--iters", "--iterations-per-epoch", dest="iters", type=int, default=1,
                         help="Optimizer steps per epoch (0 uses the drone sampler length)")
     parser.add_argument("--neighbor-start", type=int, default=1, help="Zero-based epoch for within-view neighbor loss")
